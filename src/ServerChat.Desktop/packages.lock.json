@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0-windows7.0": {
+      "serverchat.client": {
+        "type": "Project",
+        "dependencies": {
+          "ServerChat.Core": "[1.0.0, )",
+          "ServerChat.Protocol": "[1.0.0, )"
+        }
+      },
+      "serverchat.core": {
+        "type": "Project"
+      },
+      "serverchat.protocol": {
+        "type": "Project"
+      }
+    }
+  }
+}

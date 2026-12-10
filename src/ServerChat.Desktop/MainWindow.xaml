@@ -1,0 +1,12 @@
+<Window x:Class="ServerChat.Desktop.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="ServerChat" Height="450" Width="800" MinHeight="300" MinWidth="500">
+    <Grid Margin="24">
+        <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="ServerChat" FontSize="28" FontWeight="SemiBold" />
+            <TextBlock Margin="0,12,0,0" TextWrapping="Wrap"
+                       Text="Каркас клиента. Подключение к серверу и интерфейс чата будут добавлены на следующих этапах." />
+        </StackPanel>
+    </Grid>
+</Window>
