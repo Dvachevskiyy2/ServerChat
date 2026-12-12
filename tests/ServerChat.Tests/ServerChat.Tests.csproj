@@ -21,6 +21,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\ServerChat.Protocol\ServerChat.Protocol.csproj" />
     <ProjectReference Include="..\..\src\ServerChat.Core\ServerChat.Core.csproj" />
+    <ProjectReference Include="..\..\src\ServerChat.Server\ServerChat.Server.csproj" />
   </ItemGroup>
 
 </Project>

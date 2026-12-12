@@ -104,6 +104,13 @@
       },
       "serverchat.protocol": {
         "type": "Project"
+      },
+      "serverchat.server": {
+        "type": "Project",
+        "dependencies": {
+          "ServerChat.Core": "[1.0.0, )",
+          "ServerChat.Protocol": "[1.0.0, )"
+        }
       }
     }
   }

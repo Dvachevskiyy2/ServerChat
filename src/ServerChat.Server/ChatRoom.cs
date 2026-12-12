@@ -1,0 +1,151 @@
+using ServerChat.Core;
+using ServerChat.Protocol;
+
+namespace ServerChat.Server;
+
+/// <summary>All methods are called by one command loop; socket writes never run here.</summary>
+internal sealed class ChatRoom
+{
+    private readonly IMessageRepository _repository;
+    private readonly TimeProvider _clock;
+    private readonly Dictionary<Guid, IChatPeer> _users = new();
+    private readonly Dictionary<PacketKind, Func<IChatPeer, Packet, ValueTask>> _handlers;
+    private long _eventSequence;
+    private long _messageSequence;
+
+    internal ChatRoom(IMessageRepository repository, TimeProvider clock)
+    {
+        _repository = repository;
+        _clock = clock;
+        _handlers = new()
+        {
+            [PacketKind.Join] = JoinAsync,
+            [PacketKind.SendMessage] = SendMessageAsync,
+            [PacketKind.Leave] = LeaveAsync,
+            [PacketKind.Ping] = (peer, packet) => ReplyAsync(peer, packet, PacketKind.Pong),
+            [PacketKind.Pong] = (_, _) => ValueTask.CompletedTask
+        };
+    }
+
+    internal async ValueTask DispatchAsync(IChatPeer peer, Packet packet)
+    {
+        if (peer.IsClosing) return;
+        if (peer.UserName is null && packet.Kind != PacketKind.Join)
+        {
+            Error(peer, packet, "not_joined", "Сначала войдите в чат.");
+            return;
+        }
+        if (!_handlers.TryGetValue(packet.Kind, out var handler))
+        {
+            Error(peer, packet, "unsupported_command", "Команда пока не поддерживается сервером.");
+            return;
+        }
+        try
+        {
+            await handler(peer, packet);
+        }
+        catch (ProtocolException)
+        {
+            Error(peer, packet, "invalid_payload", "Некорректные данные команды.");
+        }
+    }
+
+    private async ValueTask JoinAsync(IChatPeer peer, Packet packet)
+    {
+        if (peer.UserName is not null)
+        {
+            Error(peer, packet, "already_joined", "Вы уже вошли в чат.");
+            return;
+        }
+        string name = packet.ReadPayload<JoinRequest>().UserName.Trim();
+        if (name.Length is 0 or > ProtocolLimits.MaxUserNameLength || name.Any(char.IsControl))
+        {
+            Error(peer, packet, "invalid_name", "Имя должно содержать от 1 до 32 символов без управляющих символов.");
+            return;
+        }
+        if (_users.Values.Any(user => StringComparer.OrdinalIgnoreCase.Equals(user.UserName, name)))
+        {
+            Error(peer, packet, "name_in_use", "Это имя уже используется.");
+            return;
+        }
+
+        // Read storage before registering, so failed storage cannot leave a half-joined user.
+        var recent = await _repository.GetRecentAsync(ProtocolLimits.MaxHistoryPageSize + 1, CancellationToken.None);
+        peer.SetUserName(name);
+        _users.Add(peer.SessionId, peer);
+        long sequence = ++_eventSequence;
+        UserInfo[] users = Users();
+        var history = new HistoryResponse(recent.TakeLast(ProtocolLimits.MaxHistoryPageSize).Select(ToInfo).ToArray(),
+            recent.Count > ProtocolLimits.MaxHistoryPageSize);
+        Send(peer, Packet.Create(PacketKind.Joined,
+            new JoinedResponse(peer.SessionId, sequence, users, history), packet.Id));
+        Broadcast(new ChatEvent(sequence, "user_joined", _clock.GetUtcNow(), User(peer), users, null), peer.SessionId);
+    }
+
+    private async ValueTask SendMessageAsync(IChatPeer peer, Packet packet)
+    {
+        string text = packet.ReadPayload<SendMessageRequest>().Text;
+        if (string.IsNullOrWhiteSpace(text) || text.Length > ProtocolLimits.MaxTextLength)
+        {
+            Error(peer, packet, "invalid_text", "Сообщение должно содержать от 1 до 4000 символов.");
+            return;
+        }
+        var message = new ChatMessage(Guid.NewGuid(), _messageSequence + 1,
+            peer.SessionId, peer.UserName!, _clock.GetUtcNow(), text);
+        await _repository.AddAsync(message, CancellationToken.None);
+        _messageSequence = message.Sequence;
+        Broadcast(new ChatEvent(++_eventSequence, "message_created", message.SentAtUtc, null, null, ToInfo(message)));
+        await ReplyAsync(peer, packet, PacketKind.Acknowledged);
+    }
+
+    private ValueTask LeaveAsync(IChatPeer peer, Packet packet)
+    {
+        packet.ReadPayload<EmptyPayload>();
+        Disconnected(peer);
+        Send(peer, Packet.Create(PacketKind.Acknowledged, new EmptyPayload(), packet.Id));
+        peer.Complete();
+        return ValueTask.CompletedTask;
+    }
+
+    internal void Disconnected(IChatPeer peer)
+    {
+        if (!_users.Remove(peer.SessionId)) return;
+        Broadcast(new ChatEvent(++_eventSequence, "user_left", _clock.GetUtcNow(), User(peer), Users(), null));
+    }
+
+    internal void Stop(IEnumerable<IChatPeer> peers)
+    {
+        foreach (var peer in peers)
+        {
+            Send(peer, Packet.Create(PacketKind.ServerStopping, new EmptyPayload()));
+            peer.Complete();
+        }
+        _users.Clear();
+    }
+
+    internal static void Error(IChatPeer peer, Packet request, string code, string message) =>
+        Send(peer, Packet.Create(PacketKind.Error, new ErrorResponse(code, message), request.Id));
+
+    private static ValueTask ReplyAsync(IChatPeer peer, Packet request, PacketKind kind)
+    {
+        Send(peer, Packet.Create(kind, new EmptyPayload(), request.Id));
+        return ValueTask.CompletedTask;
+    }
+
+    private void Broadcast(ChatEvent chatEvent, Guid? excluded = null)
+    {
+        var packet = Packet.Create(PacketKind.ChatEvent, chatEvent);
+        foreach (var peer in _users.Values)
+            if (peer.SessionId != excluded) Send(peer, packet);
+    }
+
+    private static void Send(IChatPeer peer, Packet packet)
+    {
+        if (!peer.TrySend(packet)) peer.Abort();
+    }
+
+    private UserInfo[] Users() => _users.Values.Select(User).OrderBy(user => user.UserName, StringComparer.OrdinalIgnoreCase).ToArray();
+    private static UserInfo User(IChatPeer peer) => new(peer.SessionId, peer.UserName!);
+    private static MessageInfo ToInfo(ChatMessage message) => new(message.Id, message.Sequence,
+        message.AuthorSessionId, message.AuthorName, message.SentAtUtc, message.Text, false, false, null);
+}
